@@ -309,6 +309,7 @@ class Game {
 
     for (const enemyBullet of this.enemyBullets) {
       if (!circlesOverlap(enemyBullet, ship)) continue;
+      // Неуязвимость дэша: урон не проходит, но пуля всё равно гаснет
       if (ship.invulnerableSeconds <= 0) {
         ship.takeDamage(enemyBullet.damage);
       }

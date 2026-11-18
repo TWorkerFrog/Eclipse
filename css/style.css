@@ -17,7 +17,8 @@
     --fg: #f8f8f8;
     --muted: #707070;
     --line: rgba(220, 220, 220, 0.25);
-    --accent: #d5161b;
+    --accent: #e02025;
+    --accent-bright: #ff2b32;
 }
 html, body {
     width: 100%;

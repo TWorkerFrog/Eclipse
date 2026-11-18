@@ -267,6 +267,7 @@ function shuffleUpgrades(list) {
 }
 
 class UpgradeSystem {
+  // Находит DOM экрана выбора и запоминает игру, чьим состоянием управляет
   constructor(game) {
     this.game = game;
     this.element = document.getElementById('upgrade-screen');
@@ -290,6 +291,7 @@ class UpgradeSystem {
     });
 
     const choices = shuffleUpgrades(pool).slice(0, 3);
+    // Пустой пул — выбор пропускается молча, игра продолжается
     if (choices.length === 0) return false;
 
     this.cardsElement.replaceChildren();
@@ -304,6 +306,7 @@ class UpgradeSystem {
     return true;
   }
 
+  // Карточка-кнопка: уникальные визуально отличаются отдельным классом
   createCard(definition) {
     const card = document.createElement('button');
     card.type = 'button';
@@ -326,6 +329,7 @@ class UpgradeSystem {
     return card;
   }
 
+  // Применяет улучшение немедленно, запоминает его и возвращает игру в Play
   choose(id) {
     const definition = upgradeDefinitions.find((item) => item.id === id);
     if (!definition) return;
@@ -337,6 +341,7 @@ class UpgradeSystem {
     this.game.state = states.Play;
   }
 
+  // Скрыть экран: вызывается при выборе, рестарте и выходе в меню
   hide() {
     this.element.classList.add('hidden');
     pauseDimmer.classList.add('hidden');

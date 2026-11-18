@@ -37,9 +37,12 @@ class Ship {
     this.healingShardsHealAmount = 0;
 
     // Дэш: рывок с фиксированной скоростью и неуязвимостью на его время
-    this.dashSpeedPixelsPerSecond = 900;
-    this.dashDurationSeconds = 0.18;
+    this.dashSpeedPixelsPerSecond = 1100;
+    this.dashDurationSeconds = 0.2;
     this.dashCooldownSeconds = 2;
+    // Доля скорости рывка, которая на выходе переходит в обычное движение:
+    // корабль коротко выкатывается и гаснет трением, а не встаёт намертво
+    this.dashExitSpeedFactor = 0.3;
 
     this.availableDashCharges = 1;
     this.maxDashCharges = 1;
@@ -49,7 +52,7 @@ class Ship {
     this.dashDirectionRadians = 0;
     this.invulnerableSeconds = 0;
 
-    this.dashHitEnemies = new Set();
+    this.dashHitEnemies = new Set(); // Враги, задетые тараном за текущий рывок
   }
 
   // Добавление заряда
@@ -100,12 +103,16 @@ class Ship {
     );
 
     if (this.dashEffectRemainingSeconds > 0) {
-      // Рывок: позиция меняется напрямую, ускорение и трение не действуют.
-      // Обычная скорость не трогается и продолжит действовать после рывка
+      // Рывок: позиция меняется напрямую, ускорение не действует.
+      // Скорость на выходе задаётся долей скорости рывка, поэтому после
+      // окончания корабль плавно выкатывается и гаснет трением
       this.positionX += Math.cos(this.dashDirectionRadians)
         * this.dashSpeedPixelsPerSecond * elapsedSeconds;
       this.positionY += Math.sin(this.dashDirectionRadians)
         * this.dashSpeedPixelsPerSecond * elapsedSeconds;
+      const exitSpeed = this.dashSpeedPixelsPerSecond * this.dashExitSpeedFactor;
+      this.velocityX = Math.cos(this.dashDirectionRadians) * exitSpeed;
+      this.velocityY = Math.sin(this.dashDirectionRadians) * exitSpeed;
     } else {
       // Нормализация скорости
       if (movementVectorLength > 0) {
@@ -177,11 +184,14 @@ class Ship {
     }
 
     this.availableDashCharges -= 1;
+    // Таймер перезарядки запускается только если не тикает уже
     if (this.dashRechargeSeconds <= 0) {
       this.dashRechargeSeconds = this.dashCooldownSeconds;
     }
     this.dashEffectRemainingSeconds = this.dashDurationSeconds;
+    // Неуязвимость длится столько же, сколько рывок
     this.invulnerableSeconds = this.dashDurationSeconds;
+    // Каждый враг может получить урон тарана один раз за рывок
     this.dashHitEnemies.clear();
   }
 
