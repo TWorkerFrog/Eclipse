@@ -43,8 +43,8 @@ class Bullet extends Projectile {
     ctx.save();
     ctx.translate(this.positionX, this.positionY);
     ctx.rotate(Math.atan2(this.velocityY, this.velocityX) + Math.PI / 2);
-    // Пули игрока светятся красным в цвет корабля
-    ctx.shadowColor = colors.accent;
+    // Пули игрока светятся белым: красное на экране — только враги
+    ctx.shadowColor = colors.foreground;
     ctx.shadowBlur = isSpecial ? 16 : 8;
 
     // Отрисовка на случай не прогрузки svg
@@ -53,7 +53,7 @@ class Bullet extends Projectile {
       const height = isSpecial ? 26 : 24;
       ctx.drawImage(sprite, -width / 2, -height / 2, width, height);
     } else {
-      ctx.strokeStyle = colors.accent;
+      ctx.strokeStyle = colors.foreground;
       ctx.lineWidth = isSpecial ? 6 : this.collisionRadiusPixels;
       ctx.beginPath();
       ctx.moveTo(-this.velocityX * 0.025, -this.velocityY * 0.025);
@@ -77,9 +77,10 @@ class EnemyBullet extends Projectile {
     ctx.save();
     ctx.translate(this.positionX, this.positionY);
     ctx.rotate(Math.atan2(this.velocityY, this.velocityX));
-    ctx.strokeStyle = colors.foreground;
+    // Пули врагов ярко-красные: белое на экране всегда своё
+    ctx.strokeStyle = colors.accentBright;
     ctx.lineWidth = 3;
-    ctx.shadowColor = colors.foreground;
+    ctx.shadowColor = colors.accentBright;
     ctx.shadowBlur = 8;
     ctx.beginPath();
     ctx.moveTo(-12, 0);

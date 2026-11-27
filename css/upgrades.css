@@ -3,11 +3,6 @@
   z-index: 4;
 }
 
-/* Заголовок экрана выбора — в красный цвет игрока */
-.upgrade-screen .subtitle {
-  color: var(--accent-bright);
-}
-
 .upgrade-cards {
   display: flex;
   align-items: stretch;
@@ -21,8 +16,8 @@
   align-items: center;
   justify-content: center;
   width: 260px;
-  min-height: 200px;
-  padding: 24px 20px;
+  min-height: 232px;
+  padding: 20px 14px;
   /* Фон карточек с прозрачностью 0.3: слегка просвечивает */
   background-color: color-mix(in srgb, var(--bg) 70%, transparent);
   border: 1px solid var(--muted);
@@ -48,23 +43,11 @@
   box-shadow: 0 0 22px color-mix(in srgb, var(--fg) 30%, transparent);
 }
 
-/* Уникальные улучшения: весь текст ярко-красный, как игрок */
+/* Уникальные улучшения: форма и задник как у обычных,
+   отличие только в пульсе свечения по краям */
 .upgrade-card-unique {
-  border-color: color-mix(in srgb, var(--accent-bright) 75%, transparent);
   animation: upgrade-float 3.2s ease-in-out infinite alternate,
-    upgrade-glow 1.7s ease-in-out infinite alternate;
-}
-
-.upgrade-card-unique .upgrade-title,
-.upgrade-card-unique .upgrade-description {
-  color: var(--accent-bright);
-  opacity: 1;
-}
-
-/* Ховер уникальной карточки остаётся красным, не белым */
-.upgrade-card-unique:hover {
-  border-color: var(--accent-bright);
-  box-shadow: 0 0 26px color-mix(in srgb, var(--accent-bright) 45%, transparent);
+    upgrade-glow 1.6s ease-in-out infinite alternate;
 }
 
 .upgrade-card-unique:nth-child(2) {
@@ -77,19 +60,19 @@
 
 .upgrade-title {
   font-family: 'Tsap-Tsarap', serif;
-  font-size: 34px;
-  letter-spacing: 0.08em;
+  font-size: 28px;
+  letter-spacing: 0.06em;
   text-align: center;
 }
 
 .upgrade-description {
-  margin-top: 14px;
+  margin-top: 12px;
   color: var(--fg);
   opacity: 0.92;
   font-family: 'Tsap-Tsarap', serif;
-  font-size: 18px;
+  font-size: 22px;
   letter-spacing: 0.04em;
-  line-height: 1.45;
+  line-height: 1.4;
   text-align: center;
 }
 
@@ -105,10 +88,10 @@
 
 @keyframes upgrade-glow {
   from {
-    box-shadow: 0 0 14px color-mix(in srgb, var(--accent-bright) 30%, transparent);
+    box-shadow: 0 0 14px color-mix(in srgb, var(--fg) 25%, transparent);
   }
 
   to {
-    box-shadow: 0 0 34px color-mix(in srgb, var(--accent-bright) 70%, transparent);
+    box-shadow: 0 0 34px color-mix(in srgb, var(--fg) 60%, transparent);
   }
 }

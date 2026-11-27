@@ -48,6 +48,22 @@ const colors = {
   foreground: gameColor('--fg'),
   muted: gameColor('--muted'),
   accent: gameColor('--accent'),
+  accentBright: gameColor('--accent-bright'),
+};
+
+// Камера: сдвиг мира за кораблём и наклон во время дэша
+const cameraTuning = {
+  followFactor: 0.08, 
+  followLerp: 8, 
+  tiltRadians: 0.03,
+  tiltLerp: 6,
+};
+
+// Края экрана: подсветка у границы и красная рамка при низком HP
+const screenEdgeTuning = {
+  glowRangePixels: 60, 
+  damageBorderPixels: 90, 
+  lowHpThreshold: 0.5, 
 };
 
 window.addEventListener('resize', resize);
@@ -57,6 +73,14 @@ function circlesOverlap(a, b) {
   const dx = b.positionX - a.positionX;
   const dy = b.positionY - a.positionY;
   return Math.hypot(dx, dy) < a.collisionRadiusPixels + b.collisionRadiusPixels;
+}
+
+function withAlpha(hexColor, alpha) {
+  const value = parseInt(hexColor.slice(1), 16);
+  const r = (value >> 16) & 255;
+  const g = (value >> 8) & 255;
+  const b = value & 255;
+  return `rgba(${r}, ${g}, ${b}, ${alpha})`;
 }
 
 function formatRunTime(seconds) {
@@ -146,6 +170,7 @@ class Game {
     }
   }
 
+  // КАДР ИГРЫ
   // Главный кадр игры. Вызывается каждый тик (~60 раз в секунду).
   update(elapsedSeconds) {
     this.animationTimeSeconds += elapsedSeconds;
@@ -188,33 +213,34 @@ class Game {
       return;
     }
 
-    if (this.waveManager.isRunComplete()) {
-      this.endRun(true);
-      return;
-    }
-
-    // Волна зачищена: убрать летящие пули (нечестный урон после выбора)
-    // и показать выбор улучшения один раз на волну
+    // Волна зачищена: убрать летящие пули и показать выбор улучшений.
     if (this.waveManager.waveCleared
       && this.lastUpgradeWave !== this.waveManager.wave) {
       this.lastUpgradeWave = this.waveManager.wave;
       this.enemyBullets = [];
       this.playerBullets = [];
+      this.ship.heal(this.ship.totalWaveHealAmount); // отхилл между волнами
       if (this.upgrades.showChoices(this.waveManager.wave)) return;
+    }
+
+    if (this.waveManager.isRunComplete()) {
+      this.endRun(true);
+      return;
     }
   }
 
-  // Спавн врагов текущей волны. Спрашивает у WaveManager, нужно ли создать нового врага и если да — создаёт его у случайного края экрана.
+  // СПАВН ВРАГОВ
+  // Спавн врагов текущей волны: менеджер возвращает пачку типов за кадр,
   spawnWaveEnemies(elapsedSeconds) {
-    const enemyType = this.waveManager.update(elapsedSeconds, this.enemies);
-    if (enemyType) {
+    const enemyTypes = this.waveManager.update(elapsedSeconds, this.enemies);
+    for (const enemyType of enemyTypes) {
       this.enemies.push(this.createEdgeEnemy(enemyType));
     }
   }
 
   // Создаёт нового врага на случайном краю арены (сверху, снизу, слева или справа).
   createEdgeEnemy(type) {
-    const margin = 50;
+    const margin = 100;
     const side = Math.floor(Math.random() * 4);
     let x;
     let y;
@@ -240,8 +266,11 @@ class Game {
   updateEntities(elapsedSeconds) {
     this.playerBullets = this.playerBullets.filter((bullet) => {
       const alive = bullet.update(elapsedSeconds);
-      // Бабах: особая пуля взрывается при конце времени жизни или выходе из арены
-      if (!alive && bullet.type === 'special') this.explodeBullet(bullet);
+      const died = !alive;
+      // Бабах: особая пуля взрывается в конце полёта
+      if (this.ship.upgrades.boom && bullet.type === 'special' && died) {
+        this.explodeBullet(bullet);
+      }
       return alive;
     });
     this.enemyBullets = this.enemyBullets.filter(
@@ -249,7 +278,7 @@ class Game {
     );
 
     for (const enemy of this.enemies) {
-      enemy.update(elapsedSeconds, this.ship, this.enemyBullets);
+      enemy.update(elapsedSeconds, this.ship, this.enemyBullets, this.playerBullets, this.enemies);
     }
 
     this.shards = this.shards.filter((shard) => {
@@ -271,93 +300,153 @@ class Game {
     });
   }
 
-  // Обработка всех взаимодействий (столкновений) между объектами:
+  // СТОЛКНОВЕНИЯ
+  // Столкновения: пули игрока, пули врагов, контакт корабля с врагами
   handleCollisions() {
-    const ship = this.ship;
+    this.playerBulletDamage();
+    this.enemyBulletDamage();
+    this.contactDamage();
+    this.removeDeadEnemies();
+  }
 
+  // Пули игрока
+  playerBulletDamage() {
     for (const bullet of this.playerBullets) {
-      for (const enemy of this.enemies) {
-        if (enemy.isSpawning) continue;
-        if (bullet.type === 'regular' && bullet.lifetimeSeconds <= 0) break;
-        if (bullet.hitEnemies.has(enemy)) continue;
-        if (!circlesOverlap(bullet, enemy)) continue;
-
-        bullet.hitEnemies.add(enemy);
-        // Бабах: при каждом касании врага особым выстрелом взрыв по области
-        // вместо прямого урона, пуля при этом летит дальше как обычно
-        if (bullet.type === 'special' && this.ship.upgrades.boom) {
-          this.explodeBullet(bullet);
-        } else {
-          this.damageEnemy(enemy, bullet.damage, bullet.type);
-        }
-        if (bullet.type === 'regular') {
-          // Рикошет: перенаправить в ближайшего живого врага, иначе пуля умирает
-          if (!this.tryRicochet(bullet)) bullet.lifetimeSeconds = 0;
-          break;
-        }
-      }
-
-      if (bullet.type === 'special') {
-        this.enemyBullets = this.enemyBullets.filter(
-          (enemyBullet) => !circlesOverlap(bullet, enemyBullet),
-        );
+      if (bullet.type === 'regular') {
+        this.regularBulletDamage(bullet);
+      } else {
+        this.specialBulletDamage(bullet);
       }
     }
+
     this.playerBullets = this.playerBullets.filter(
       (bullet) => bullet.lifetimeSeconds > 0,
     );
+  }
 
-    for (const enemyBullet of this.enemyBullets) {
-      if (!circlesOverlap(enemyBullet, ship)) continue;
-      // Неуязвимость дэша: урон не проходит, но пуля всё равно гаснет
-      if (ship.invulnerableSeconds <= 0) {
-        ship.takeDamage(enemyBullet.damage);
+  // Проверка на спавн врага и столкновения с пулей
+  canBulletHit(bullet, enemy) {
+    if (enemy.isSpawning || bullet.hitEnemies.has(enemy)) return false;
+    return circlesOverlap(bullet, enemy);
+  }
+
+  // Обычная пуля
+  regularBulletDamage(bullet) {
+    for (const enemy of this.enemies) {
+      if (!this.canBulletHit(bullet, enemy)) continue;
+
+      bullet.hitEnemies.add(enemy);
+      this.damageEnemy(enemy, bullet.damage);
+
+      // Рикошет есть и у пули остались отскоки 
+      if (this.ship.upgrades.ricochet && bullet.bouncesRemaining > 0) {
+        this.ricochetBullet(bullet);
+        return;
       }
+
+      // Пуля гаснет и больше никого не задевает
+      bullet.lifetimeSeconds = 0;
+      return;
+    }
+  }
+
+  // Особая пуля
+  specialBulletDamage(bullet) {
+    for (const enemy of this.enemies) {
+      if (!this.canBulletHit(bullet, enemy)) continue;
+
+      bullet.hitEnemies.add(enemy);
+      // Бабах: вместо прямого урона взрыв по площади
+      if (this.ship.upgrades.boom) {
+        this.explodeBullet(bullet);
+        continue;
+      }
+      const killed = this.damageEnemy(enemy, bullet.damage);
+      // Падальщик: лечение за убийство особым выстрелом
+      if (killed && this.ship.upgrades.scavenger) {
+        this.ship.heal(this.ship.scavengerHealAmount);
+      }
+    }
+
+    // Особая пуля гасит вражеские пули, которые встречает на пути
+    this.enemyBullets = this.enemyBullets.filter(
+      (enemyBullet) => !circlesOverlap(bullet, enemyBullet),
+    );
+  }
+
+  // Пули врагов по кораблю
+  enemyBulletDamage() {
+    for (const enemyBullet of this.enemyBullets) {
+      if (!circlesOverlap(enemyBullet, this.ship)) continue;
+      // Пуля гаснет о корабль в любом случае
       enemyBullet.lifetimeSeconds = 0;
+      // Во время дэша takeDamage вернёт false, и урон не пройдёт
+      this.ship.takeDamage(enemyBullet.damage);
       break;
     }
+
     this.enemyBullets = this.enemyBullets.filter(
       (bullet) => bullet.lifetimeSeconds > 0,
     );
+  }
 
-    // Контакт: сначала таран (все задетые враги), потом урон кораблю
+  // Контактный урон
+  contactDamage() {
     for (const enemy of this.enemies) {
-      if (enemy.isSpawning) continue;
-      if (!circlesOverlap(enemy, ship)) continue;
+      if (enemy.isSpawning || enemy.hp <= 0) continue;
+      if (!circlesOverlap(enemy, this.ship)) continue;
 
-      if (ship.dashEffectRemainingSeconds > 0
-        && ship.upgrades.ram
-        && !ship.dashHitEnemies.has(enemy)) {
-        ship.dashHitEnemies.add(enemy);
-        this.damageEnemy(enemy, ship.ramDamage, 'dash');
-        const knockbackAngle = Math.atan2(
-          enemy.positionY - ship.positionY,
-          enemy.positionX - ship.positionX,
-        );
-        enemy.knockbackVelocityX = Math.cos(knockbackAngle) * 300;
-        enemy.knockbackVelocityY = Math.sin(knockbackAngle) * 300;
-        enemy.knockbackRemainingSeconds = 0.2;
+      // В дэше враг получает таран, без дэша — сам бьёт корабль
+      if (this.ship.isDashing()) {
+        this.dashDamage(enemy);
+      } else {
+        this.enemyContactDamage(enemy);
       }
-
-      if (ship.invulnerableSeconds > 0) continue;
-      if (enemy.contactCooldownSeconds > 0) continue;
-
-      ship.takeDamage(enemy.contactDamage);
-      enemy.contactCooldownSeconds = enemy.contactDamageCooldownSeconds;
-      this.damageEnemy(enemy, enemy.contactDamage, 'contact');
     }
+  }
+
+  // Обычный контакт: враг бьёт корабль, у каждого врага свой кулдаун
+  enemyContactDamage(enemy) {
+    if (enemy.contactCooldownSeconds > 0) return;
+
+    // Враг наносит не больше своего текущего HP
+    const dealtDamage = Math.min(enemy.contactDamage, enemy.hp);
+    // Урон прошёл — запускаем кулдаун врага и бьём его в ответ
+    if (this.ship.takeDamage(dealtDamage)) {
+      enemy.contactCooldownSeconds = enemy.contactDamageCooldownSeconds;
+      this.damageEnemy(enemy, dealtDamage);
+    }
+  }
+
+  // Дэш: урона по игроку нет. Таран добавляет урон врагу
+  dashDamage(enemy) {
+    const ship = this.ship;
+    // Таран есть — бьём врага
+    if (ship.upgrades.ram) {
+      // Второй раз за рывок этого врага не бьём
+      if (ship.dash.hitEnemies.has(enemy)) return;
+
+      ship.dash.hitEnemies.add(enemy);
+      this.damageEnemy(enemy, ship.ramDamage);
+      enemy.pushFrom(
+        ship.positionX,
+        ship.positionY,
+        ship.ramKnockbackPixels,
+        ship.ramKnockbackSeconds,
+      );
+    }
+  }
+
+  // Убирает врагов с нулевым HP после всех столкновений
+  removeDeadEnemies() {
     this.enemies = this.enemies.filter((enemy) => enemy.hp > 0);
   }
 
-  // Рикошет: перенаправление пули после попадания. В Brotato снаряд бьёт
-  // в ближайшего непоражённого врага и умирает, если цели в радиусе нет;
-  // здесь же без цели отскок уходит в случайную сторону и пуля летит дальше
-  tryRicochet(bullet) {
-    if ((bullet.bouncesRemaining ?? 0) <= 0) return false;
-
-    const ricochetRangePixels = 320;
+  // УРОН И ОРУЖИЕ
+  // Рикошет: разворачивает пулю в ближайшего врага в радиусе
+  ricochetBullet(bullet) {
     let target = null;
-    let targetDistance = ricochetRangePixels;
+    let targetDistance = this.ship.ricochetRangePixels;
     for (const enemy of this.enemies) {
       if (enemy.isSpawning || bullet.hitEnemies.has(enemy)) continue;
       const distance = Math.hypot(
@@ -377,78 +466,86 @@ class Game {
         target.positionX - bullet.positionX,
       )
       : Math.random() * Math.PI * 2;
-    bullet.velocityX = Math.cos(angleRadians) * bulletBase.regular.speed;
-    bullet.velocityY = Math.sin(angleRadians) * bulletBase.regular.speed;
-    return true;
+    bullet.velocityX = Math.cos(angleRadians) * this.ship.totalRegularSpeed;
+    bullet.velocityY = Math.sin(angleRadians) * this.ship.totalRegularSpeed;
+    // Отскок даёт пуле полное время жизни, чтобы она долетела до цели
+    bullet.lifetimeSeconds = this.ship.totalRegularLifetimeSeconds;
   }
 
   // Бабах: взрыв особой пули в конце полёта
   explodeBullet(bullet) {
-    if (!this.ship.upgrades.boom) return;
-
     const radius = this.ship.boomRadiusPixels;
+
     for (const enemy of this.enemies) {
       if (enemy.isSpawning) continue;
+
       const distance = Math.hypot(
         enemy.positionX - bullet.positionX,
         enemy.positionY - bullet.positionY,
       );
-      if (distance < radius + enemy.collisionRadiusPixels) {
-        this.damageEnemy(enemy, this.ship.boomDamage, 'effect');
+      const inRadius = distance < radius + enemy.collisionRadiusPixels;
+      // Враг в радиусе взрыва — получает урон
+      if (inRadius) {
+        const killed = this.damageEnemy(enemy, this.ship.boomDamage);
+        // Падальщик: лечение за убийство особым выстрелом
+        if (killed && this.ship.upgrades.scavenger) {
+          this.ship.heal(this.ship.scavengerHealAmount);
+        }
       }
     }
-    this.enemies = this.enemies.filter((enemy) => enemy.hp > 0);
+    this.removeDeadEnemies();
 
+    const effectSeconds = this.ship.boomEffectSeconds;
     this.effects.push({
       x: bullet.positionX,
       y: bullet.positionY,
       radiusPixels: radius,
-      durationSeconds: 0.2,
-      remainingSeconds: 0.2,
+      durationSeconds: effectSeconds,
+      remainingSeconds: effectSeconds,
     });
   }
 
 
-  // Нанесение урона конкретному врагу. Если hp <= 0 — враг считается убитым.
-  // source: 'regular' | 'special' | 'dash' | 'effect' | 'contact'
-  damageEnemy(enemy, damage, source) {
-    if (!enemy.takeDamage(damage)) return;
-    this.waveManager.registerKill();
-    music.playSfx('explosionLow');
-    // Падальщик: лечение только за убийство обычной пулей
-    if (source === 'regular' && this.ship.upgrades.scavenger) {
-      this.ship.heal(this.ship.scavengerHealAmount);
+  // Наносит урон врагу. Возвращает true, если враг убит
+  damageEnemy(enemy, damage) {
+    const killed = enemy.takeDamage(damage);
+    if (killed) {
+      this.waveManager.registerKill();
+      music.playSfx('explosionLow');
+      const ship = this.ship;
+      const scatterPixels = shardBase.scatterPixels;
+      for (let index = 0; index < enemy.shardCount; index += 1) {
+        this.shards.push(new Shard(
+          enemy.positionX + (Math.random() - 0.5) * scatterPixels,
+          enemy.positionY + (Math.random() - 0.5) * scatterPixels,
+          {
+            lifetimeSeconds: ship.totalShardLifetimeSeconds,
+            chargeValue: ship.totalShardChargeValue,
+            attractionRadiusPixels: ship.totalShardAttractionRadiusPixels,
+          },
+        ));
+      }
     }
-    const ship = this.ship;
-    for (let index = 0; index < enemy.shardCount; index += 1) {
-      this.shards.push(new Shard(
-        enemy.positionX + (Math.random() - 0.5) * 24,
-        enemy.positionY + (Math.random() - 0.5) * 24,
-        {
-          lifetimeSeconds: shardBase.lifetimeSeconds
-            + ship.shardLifetimeBonusSeconds,
-          chargeValue: shardBase.chargeValue + ship.shardChargeBonus,
-          attractionRadiusPixels: shardBase.attractionRadiusPixels
-            + ship.shardAttractionBonusPixels,
-        },
-      ));
-    }
+    return killed;
   }
 
+  // КАМЕРА
   // Плавное следование камеры за кораблем игрока и наклон во время дэша.
-  // Lerp 8: чем живее камера, тем меньше уезжает точка прицела под курсором
   updateCamera(elapsedSeconds) {
-    const targetCameraX = (this.ship.positionX - worldWidth / 2) * 0.08;
-    const targetCameraY = (this.ship.positionY - worldHeight / 2) * 0.08;
-    this.cameraOffsetX += (targetCameraX - this.cameraOffsetX) * 8 * elapsedSeconds;
-    this.cameraOffsetY += (targetCameraY - this.cameraOffsetY) * 8 * elapsedSeconds;
+    const targetCameraX = (this.ship.positionX - worldWidth / 2) * cameraTuning.followFactor;
+    const targetCameraY = (this.ship.positionY - worldHeight / 2) * cameraTuning.followFactor;
+    this.cameraOffsetX += (targetCameraX - this.cameraOffsetX)
+      * cameraTuning.followLerp * elapsedSeconds;
+    this.cameraOffsetY += (targetCameraY - this.cameraOffsetY)
+      * cameraTuning.followLerp * elapsedSeconds;
 
-    const targetTilt = this.ship.dashEffectRemainingSeconds > 0
-      ? Math.sin(this.ship.dashDirectionRadians) * 0.03
+    const targetTilt = this.ship.isDashing()
+      ? Math.sin(this.ship.dash.directionRadians) * cameraTuning.tiltRadians
       : 0;
-    this.cameraTilt += (targetTilt - this.cameraTilt) * 6 * elapsedSeconds;
+    this.cameraTilt += (targetTilt - this.cameraTilt) * cameraTuning.tiltLerp * elapsedSeconds;
   }
 
+  // ОТРИСОВКА
   // Отрисовка всего кадра: звёзды, враги, пули, осколки, корабль и HUD.
   draw() {
     ctx.fillStyle = colors.background;
@@ -531,6 +628,50 @@ class Game {
     this.ship.draw(ctx);
 
     ctx.restore();
+
+    // Подсветка краёв арены: корабль рядом с границей - край вспыхивает белым
+    const edgeRange = screenEdgeTuning.glowRangePixels;
+    const ship = this.ship;
+    const nearLeft = 1 - Math.min(1, (ship.positionX - ship.collisionRadiusPixels) / edgeRange);
+    const nearRight = 1 - Math.min(1, (worldWidth - ship.collisionRadiusPixels - ship.positionX) / edgeRange);
+    const nearTop = 1 - Math.min(1, (ship.positionY - ship.collisionRadiusPixels) / edgeRange);
+    const nearBottom = 1 - Math.min(1, (worldHeight - ship.collisionRadiusPixels - ship.positionY) / edgeRange);
+    const drawEdgeGlow = (alpha, args, rect) => {
+      if (alpha <= 0) return;
+      const gradient = ctx.createLinearGradient(...args);
+      gradient.addColorStop(0, withAlpha(colors.foreground, alpha * 0.5));
+      gradient.addColorStop(1, 'rgba(0, 0, 0, 0)');
+      ctx.fillStyle = gradient;
+      ctx.fillRect(...rect);
+    };
+    drawEdgeGlow(nearLeft, [0, 0, edgeRange, 0], [0, 0, edgeRange, worldHeight]);
+    drawEdgeGlow(nearRight, [worldWidth, 0, worldWidth - edgeRange, 0], [worldWidth - edgeRange, 0, edgeRange, worldHeight]);
+    drawEdgeGlow(nearTop, [0, 0, 0, edgeRange], [0, 0, worldWidth, edgeRange]);
+    drawEdgeGlow(nearBottom, [0, worldHeight, 0, worldHeight - edgeRange], [0, worldHeight - edgeRange, worldWidth, edgeRange]);
+
+    // Низкий HP: красный свет по краям экрана вместо залива
+    const hpFraction = this.ship.hp / this.ship.totalMaxHp;
+    if (hpFraction < screenEdgeTuning.lowHpThreshold) {
+      // Насколько HP ушло от порога к нулю
+      const hpDeficit = (screenEdgeTuning.lowHpThreshold - hpFraction)
+        / screenEdgeTuning.lowHpThreshold;
+      const pulse = 0.75 + 0.25 * Math.sin(this.animationTimeSeconds * 5); // Пульс
+      const alpha = 0.7 * (0.35 + 0.65 * hpDeficit) * pulse; // Чем меньше хп, тем ярче красный
+      const borderDepth = screenEdgeTuning.damageBorderPixels; // Толщина рамки у каждой стороны экрана
+      // Залив rect градиентом: от старта args с яркостью edgeAlpha к концу args в прозрачность
+      const drawDamageEdge = (edgeAlpha, args, rect) => {
+        if (edgeAlpha <= 0) return;
+        const gradient = ctx.createLinearGradient(...args);
+        gradient.addColorStop(0, withAlpha(colors.accent, edgeAlpha));
+        gradient.addColorStop(1, 'rgba(0, 0, 0, 0)');
+        ctx.fillStyle = gradient;
+        ctx.fillRect(...rect);
+      };
+      drawDamageEdge(alpha, [0, 0, borderDepth, 0], [0, 0, borderDepth, worldHeight]);
+      drawDamageEdge(alpha, [worldWidth, 0, worldWidth - borderDepth, 0], [worldWidth - borderDepth, 0, borderDepth, worldHeight]);
+      drawDamageEdge(alpha, [0, 0, 0, borderDepth], [0, 0, worldWidth, borderDepth]);
+      drawDamageEdge(alpha, [0, worldHeight, 0, worldHeight - borderDepth], [0, worldHeight - borderDepth, worldWidth, borderDepth]);
+    }
 
     if (this.state === states.Play || this.state === states.Paused) {
       this.hud.draw(this.ship, this);

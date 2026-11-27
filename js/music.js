@@ -1,6 +1,3 @@
-// Короткие звуки событий. Файлы CC0: Kenney Sci-Fi Sounds (попадания,
-// взрывы) и 80 CC0 Creature SFX (вой). Набор стартовый,
-// заменяется без правки кода — только файлы в assets/music/sfx
 const sfxLibrary = {
   hit: {
     files: [

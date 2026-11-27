@@ -1,6 +1,4 @@
 class Shard {
-  // Значения из ShardBase берутся по умолчанию;
-  // игра передаёт итоговые с учётом бонусов корабля
   constructor(x, y, options = {}) {
     this.positionX = x;
     this.positionY = y;
@@ -10,16 +8,15 @@ class Shard {
     this.velocityX = Math.cos(angle) * scatterSpeed;
     this.velocityY = Math.sin(angle) * scatterSpeed;
 
-    this.totalLifetimeSeconds = options.lifetimeSeconds
+    this.lifetimeSeconds = options.lifetimeSeconds
       ?? shardBase.lifetimeSeconds; // Длительность жизни
-    this.lifetimeSeconds = this.totalLifetimeSeconds;
     this.collisionRadiusPixels = 6;
 
     this.chargeValue = options.chargeValue
       ?? shardBase.chargeValue; // Процент заряда от одного осколка
 
     this.attractionRadiusPixels = options.attractionRadiusPixels
-      ?? shardBase.attractionRadiusPixels;
+      ?? shardBase.attractionRadiusPixels; // Радиус магнита
     this.pickupRadiusPixels = 20;
     this.rotationRadians = Math.random() * Math.PI;
     this.isAttracted = false;

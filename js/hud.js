@@ -52,30 +52,39 @@ class Hud {
   draw(ship, game) {
     this.setVisible(true);
 
-    if (this.specialFills.length !== ship.maxCharge) {
-      this.createSpecialSpires(ship.maxCharge);
+    if (this.specialFills.length !== ship.totalMaxCharge) {
+      this.createSpecialSpires(ship.totalMaxCharge);
     }
-    if (this.dashFills.length !== ship.maxDashCharges) {
-      this.createDashFills(ship.maxDashCharges);
+    if (this.dashFills.length !== ship.dash.maxCharges) {
+      this.createDashFills(ship.dash.maxCharges);
     }
 
-    const hp = this.clamp(ship.hp / ship.maxHp);
+    const hp = this.clamp(ship.hp / ship.totalMaxHp);
     this.hpFill.style.clipPath = `inset(0 ${(1 - hp) * 100}% 0 0)`;
 
-    // Полоса дэша: свой сегмент на каждый заряд, идущая перезарядка
-    // заполняет свой сегмент, а не всю полосу
-    const dashSegment = 1 / ship.maxDashCharges;
+    // Полоса дэша: свой сегмент на каждый заряд с визуальным падингом между ними.
+    // Заряженные сегменты полные, следующий заряжающийся заполняется по ходу перезарядки.
+    const dashMaxCharges = ship.dash.maxCharges;
+    const trackWidth = this.dashTrack.clientWidth || 195;
+    const padding = 4;
+    const totalPadding = padding * Math.max(0, dashMaxCharges - 1);
+    const segmentWidth = (trackWidth - totalPadding) / dashMaxCharges;
+
     this.dashFills.forEach((fill, index) => {
       let level = 0;
-      if (index < ship.availableDashCharges) {
+      if (index < ship.dash.charges) {
         level = 1;
-      } else if (index === ship.availableDashCharges
-        && ship.dashRechargeSeconds > 0) {
-        level = 1 - ship.dashRechargeSeconds / ship.dashCooldownSeconds;
+      } else if (index === ship.dash.charges
+        && ship.dash.rechargeSeconds > 0) {
+        level = this.clamp(1 - ship.dash.rechargeSeconds / ship.totalDashCooldown);
       }
-      const start = index * dashSegment * 100;
-      const end = start + level * dashSegment * 100;
-      fill.style.clipPath = `inset(0 ${100 - end}% 0 ${start}%)`;
+      const left = index * (segmentWidth + padding);
+      fill.style.position = 'absolute';
+      fill.style.left = `${left}px`;
+      fill.style.width = `${segmentWidth}px`;
+      fill.style.top = '0';
+      fill.style.height = '100%';
+      fill.style.clipPath = `inset(0 ${(1 - level) * 100}% 0 0)`;
     });
 
     this.timeDisplay.textContent = formatRunTime(game.elapsedRunSeconds);
@@ -88,7 +97,7 @@ class Hud {
     });
 
     this.hpCurrent.textContent = Math.ceil(ship.hp);
-    this.hpMax.textContent = `/ ${ship.maxHp}`;
+    this.hpMax.textContent = `/ ${ship.totalMaxHp}`;
   }
 
   hide() {

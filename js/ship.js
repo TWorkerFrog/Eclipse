@@ -7,67 +7,97 @@ class Ship {
     this.collisionRadiusPixels = 9;
     this.angleToMouseRadians = 0;
 
-    this.hp = 100;
-    this.maxHp = 100;
+    this.baseMaxHp = 100;
+    this.hp = this.baseMaxHp;
 
-    this.accelerationPixelsPerSecondSquared = 1700;
+    // Лечение между волнами: база и итог забега
+    this.waveHealAmount = 10;
+
+    this.accelerationPixelsPerSecondSquared = 900;
     this.dragPerSecond = 3;
+
+    // Доля скорости, сохраняемая при отскоке от границы арены
+    this.wallBounceFactor = 0.5;
 
     this.fireCooldownSeconds = 0.2;
     this.timeUntilNextShotSeconds = 0;
 
     this.charge = 0;
-    this.maxCharge = 1;
+    this.baseMaxCharge = 2; // Два заряда особого выстрела базово
 
-    // Бонусы улучшений текущего забега поверх базы из config.js
-    this.regularDamageBonus = 0;
-    this.specialDamageBonus = 0;
-    this.specialLifetimeBonusSeconds = 0;
-    this.shardLifetimeBonusSeconds = 0;
-    this.shardChargeBonus = 0;
-    this.shardAttractionBonusPixels = 0;
+    // Дэш: рывок с фиксированной скоростью и неуязвимостью на его время
+    this.dash = {
+      speed: 1100,
+      duration: 0.2, // сколько длится рывок
+      cooldown: 2, // перезарядка одного заряда
+      exitSpeedFactor: 0.3, // доля скорости, остающаяся после выхода из рывка
+      secondsLeft: 0, // сколько осталось от текущего рывка
+      rechargeSeconds: 0, // таймер перезарядки
+      charges: 1, // доступные заряды
+      maxCharges: 1, // максимум зарядов
+      directionRadians: 0, // направление рывка
+      hitEnemies: new Set(),
+    };
+   
+    // Итоговые значения (начинаются с базы и потом применяются в текущем забеге)
+    this.totalMaxHp = this.baseMaxHp;
+    this.totalMaxCharge = this.baseMaxCharge;
+
+    this.totalAccelerationPixelsPerSecondSquared = this.accelerationPixelsPerSecondSquared;
+    this.totalFireCooldownSeconds = this.fireCooldownSeconds;
+    this.totalWaveHealAmount = this.waveHealAmount;
+
+    this.totalRegularDamage = bulletBase.regular.damage;
+    this.totalRegularSpeed = bulletBase.regular.speed;
+    this.totalRegularLifetimeSeconds = bulletBase.regular.lifetimeSeconds;
+    this.totalSpecialDamage = bulletBase.special.damage;
+    this.totalSpecialSpeed = bulletBase.special.speed;
+    this.totalSpecialLifetime = bulletBase.special.lifetimeSeconds;
+    this.totalShardLifetimeSeconds = shardBase.lifetimeSeconds;
+    this.totalShardChargeValue = shardBase.chargeValue;
+    this.totalShardAttractionRadiusPixels = shardBase.attractionRadiusPixels;
+
+    this.totalDashSpeed = this.dash.speed;
+    this.totalDashDuration = this.dash.duration;
+    this.totalDashCooldown = this.dash.cooldown;
 
     // Флаги и числа уникальных улучшений
     this.upgrades = {};
     this.ricochetBounces = 0;
+    this.ricochetRangePixels = 0; // дальность поиска цели
     this.scavengerHealAmount = 0;
     this.boomDamage = 0;
     this.boomRadiusPixels = 0;
+    this.boomEffectSeconds = 0; // сколько живёт кольцо взрыва
     this.ramDamage = 0;
+    this.ramKnockbackPixels = 0; // на сколько пикселей таран отбрасывает врага
+    this.ramKnockbackSeconds = 0; // сколько длится отброс
     this.healingShardsHealAmount = 0;
 
-    // Дэш: рывок с фиксированной скоростью и неуязвимостью на его время
-    this.dashSpeedPixelsPerSecond = 1100;
-    this.dashDurationSeconds = 0.2;
-    this.dashCooldownSeconds = 2;
-    // Доля скорости рывка, которая на выходе переходит в обычное движение:
-    // корабль коротко выкатывается и гаснет трением, а не встаёт намертво
-    this.dashExitSpeedFactor = 0.3;
+    
 
-    this.availableDashCharges = 1;
-    this.maxDashCharges = 1;
-    this.dashRechargeSeconds = 0;
-
-    this.dashEffectRemainingSeconds = 0;
-    this.dashDirectionRadians = 0;
-    this.invulnerableSeconds = 0;
-
-    this.dashHitEnemies = new Set(); // Враги, задетые тараном за текущий рывок
   }
 
   // Добавление заряда
   addCharge(amount) {
-    this.charge = Math.min(this.maxCharge, this.charge + amount);
+    this.charge = Math.min(this.totalMaxCharge, this.charge + amount);
   }
 
   // Нанесение урона
   takeDamage(amount) {
+    if (this.isDashing()) return false;
     this.hp = Math.max(0, this.hp - amount);
+    return true;
   }
 
   // Лечение с потолком максимума
   heal(amount) {
-    this.hp = Math.min(this.maxHp, this.hp + amount);
+    this.hp = Math.min(this.totalMaxHp, this.hp + amount);
+  }
+
+  // Идёт ли сейчас рывок: движение дэшем и неуязвимость к урону
+  isDashing() {
+    return this.dash.secondsLeft > 0;
   }
 
   // Обновление состояния корабля
@@ -79,8 +109,21 @@ class Ship {
     cameraOffsetY = 0,
     cameraTilt = 0,
   ) {
-    // Мировые координаты мыши: смещение камеры плюс обратный поворот
-    // при наклоне камеры во время дэша, иначе прицел уезжает
+    this.updateAim(input, cameraOffsetX, cameraOffsetY, cameraTilt);
+    this.updateDash(elapsedSeconds, input);
+
+    if (this.isDashing()) {
+      this.moveByDash(elapsedSeconds);
+    } else {
+      this.moveByInput(elapsedSeconds, input);
+    }
+
+    this.keepInsideArena();
+    this.updateShooting(elapsedSeconds, input, bullets);
+  }
+
+  // Прицел: мировые координаты мыши с поправкой на камеру, затем угол на неё
+  updateAim(input, cameraOffsetX, cameraOffsetY, cameraTilt) {
     const screenOffsetX = input.mouse.x - worldWidth / 2;
     const screenOffsetY = input.mouse.y - worldHeight / 2;
     const inverseCos = Math.cos(-cameraTilt);
@@ -93,106 +136,105 @@ class Ship {
       worldMouseY - this.positionY,
       worldMouseX - this.positionX,
     );
-
-    this.updateDash(elapsedSeconds, input, worldMouseX, worldMouseY);
-
-    const movementDirection = input.movementDirection();
-    const movementVectorLength = Math.hypot(
-      movementDirection.x,
-      movementDirection.y,
-    );
-
-    if (this.dashEffectRemainingSeconds > 0) {
-      // Рывок: позиция меняется напрямую, ускорение не действует.
-      // Скорость на выходе задаётся долей скорости рывка, поэтому после
-      // окончания корабль плавно выкатывается и гаснет трением
-      this.positionX += Math.cos(this.dashDirectionRadians)
-        * this.dashSpeedPixelsPerSecond * elapsedSeconds;
-      this.positionY += Math.sin(this.dashDirectionRadians)
-        * this.dashSpeedPixelsPerSecond * elapsedSeconds;
-      const exitSpeed = this.dashSpeedPixelsPerSecond * this.dashExitSpeedFactor;
-      this.velocityX = Math.cos(this.dashDirectionRadians) * exitSpeed;
-      this.velocityY = Math.sin(this.dashDirectionRadians) * exitSpeed;
-    } else {
-      // Нормализация скорости
-      if (movementVectorLength > 0) {
-        this.velocityX += movementDirection.x / movementVectorLength
-          * this.accelerationPixelsPerSecondSquared * elapsedSeconds;
-        this.velocityY += movementDirection.y / movementVectorLength
-          * this.accelerationPixelsPerSecondSquared * elapsedSeconds;
-      }
-
-      // Трение
-      const dragMultiplier = Math.exp(-this.dragPerSecond * elapsedSeconds);
-      this.velocityX *= dragMultiplier;
-      this.velocityY *= dragMultiplier;
-
-      this.positionX += this.velocityX * elapsedSeconds;
-      this.positionY += this.velocityY * elapsedSeconds;
-    }
-
-    // Глухие границы: корабль упирается в край арены
-    this.positionX = Math.max(
-      this.collisionRadiusPixels,
-      Math.min(worldWidth - this.collisionRadiusPixels, this.positionX),
-    );
-    this.positionY = Math.max(
-      this.collisionRadiusPixels,
-      Math.min(worldHeight - this.collisionRadiusPixels, this.positionY),
-    );
-
-    this.updateShooting(elapsedSeconds, input, bullets);
   }
 
-  // Таймеры дэша, восстановление заряда и запуск нового рывка
-  updateDash(elapsedSeconds, input, worldMouseX, worldMouseY) {
-    this.dashEffectRemainingSeconds = Math.max(
-      0,
-      this.dashEffectRemainingSeconds - elapsedSeconds,
-    );
-    this.invulnerableSeconds = Math.max(
-      0,
-      this.invulnerableSeconds - elapsedSeconds,
-    );
+  // Рывок: позиция меняется напрямую, без инерции
+  moveByDash(elapsedSeconds) {
+    const dash = this.dash;
+    this.positionX += Math.cos(dash.directionRadians)
+      * this.totalDashSpeed * elapsedSeconds;
+    this.positionY += Math.sin(dash.directionRadians)
+      * this.totalDashSpeed * elapsedSeconds;
 
-    if (this.dashRechargeSeconds > 0) {
-      this.dashRechargeSeconds = Math.max(
-        0,
-        this.dashRechargeSeconds - elapsedSeconds,
-      );
-      // Заряд восстановлен: если ждем ещё один, таймер запускается заново
-      if (this.dashRechargeSeconds <= 0
-        && this.availableDashCharges < this.maxDashCharges) {
-        this.availableDashCharges += 1;
-        if (this.availableDashCharges < this.maxDashCharges) {
-          this.dashRechargeSeconds = this.dashCooldownSeconds;
-        }
-      }
+    // На выходе из рывка остаётся доля его скорости
+    const exitSpeed = this.totalDashSpeed * dash.exitSpeedFactor;
+    this.velocityX = Math.cos(dash.directionRadians) * exitSpeed;
+    this.velocityY = Math.sin(dash.directionRadians) * exitSpeed;
+  }
+
+  // Обычное движение: ускорение по WASD и трение
+  moveByInput(elapsedSeconds, input) {
+    const direction = input.movementDirection();
+    const length = Math.hypot(direction.x, direction.y);
+    if (length > 0) {
+      this.velocityX += direction.x / length
+        * this.totalAccelerationPixelsPerSecondSquared * elapsedSeconds;
+      this.velocityY += direction.y / length
+        * this.totalAccelerationPixelsPerSecondSquared * elapsedSeconds;
     }
 
-    if (!input.dashPressed || this.availableDashCharges <= 0) return;
+    // Трение
+    const dragMultiplier = Math.exp(-this.dragPerSecond * elapsedSeconds);
+    this.velocityX *= dragMultiplier;
+    this.velocityY *= dragMultiplier;
 
-    // Направление рывка: вектор WASD, а если он нулевой — к мыши
+    this.positionX += this.velocityX * elapsedSeconds;
+    this.positionY += this.velocityY * elapsedSeconds;
+  }
+
+  // Глухие границы: упор в край с мягким отталкиванием назад
+  keepInsideArena() {
+    const minX = this.collisionRadiusPixels;
+    const maxX = worldWidth - minX;
+    const minY = this.collisionRadiusPixels;
+    const maxY = worldHeight - minY;
+    if (this.positionX <= minX && this.velocityX < 0) {
+      this.velocityX = -this.velocityX * this.wallBounceFactor;
+    } else if (this.positionX >= maxX && this.velocityX > 0) {
+      this.velocityX = -this.velocityX * this.wallBounceFactor;
+    }
+    if (this.positionY <= minY && this.velocityY < 0) {
+      this.velocityY = -this.velocityY * this.wallBounceFactor;
+    } else if (this.positionY >= maxY && this.velocityY > 0) {
+      this.velocityY = -this.velocityY * this.wallBounceFactor;
+    }
+    this.positionX = Math.max(minX, Math.min(maxX, this.positionX));
+    this.positionY = Math.max(minY, Math.min(maxY, this.positionY));
+  }
+
+  // Таймеры дэша и запуск нового рывка
+  updateDash(elapsedSeconds, input) {
+    this.updateDashTimers(elapsedSeconds);
+    this.startDash(input);
+  }
+
+  // Остаток текущего рывка и перезарядка зарядов
+  updateDashTimers(elapsedSeconds) {
+    const dash = this.dash;
+    dash.secondsLeft = Math.max(0, dash.secondsLeft - elapsedSeconds);
+
+    // Все заряды заряжены, значит выходим
+    if (dash.charges >= dash.maxCharges) return;
+
+    dash.rechargeSeconds = Math.max(0, dash.rechargeSeconds - elapsedSeconds);
+    if (dash.rechargeSeconds > 0) return;
+    dash.charges += 1;
+
+    // Остались заряды, значит включаем следующий таймер
+    if (dash.charges < dash.maxCharges) dash.rechargeSeconds = this.totalDashCooldown;
+  }
+
+  // Запуск рывка: заряд есть — стартуем
+  startDash(input) {
+    const dash = this.dash;
+    if (input.dashPressed && dash.charges > 0) {
+      dash.directionRadians = this.dashDirection(input);
+      dash.charges -= 1;
+      // Таймер перезарядки запускается, только если не тикает уже
+      if (dash.rechargeSeconds <= 0) dash.rechargeSeconds = this.totalDashCooldown;
+      dash.secondsLeft = this.totalDashDuration;
+      // Каждый враг может получить таран один раз за рывок
+      dash.hitEnemies.clear();
+    }
+  }
+
+  // Направление рывка: вектор WASD, а если он нулевой к мыши
+  dashDirection(input) {
     const direction = input.movementDirection();
     if (direction.x !== 0 || direction.y !== 0) {
-      this.dashDirectionRadians = Math.atan2(direction.y, direction.x);
-    } else {
-      this.dashDirectionRadians = Math.atan2(
-        worldMouseY - this.positionY,
-        worldMouseX - this.positionX,
-      );
+      return Math.atan2(direction.y, direction.x);
     }
-
-    this.availableDashCharges -= 1;
-    // Таймер перезарядки запускается только если не тикает уже
-    if (this.dashRechargeSeconds <= 0) {
-      this.dashRechargeSeconds = this.dashCooldownSeconds;
-    }
-    this.dashEffectRemainingSeconds = this.dashDurationSeconds;
-    // Неуязвимость длится столько же, сколько рывок
-    this.invulnerableSeconds = this.dashDurationSeconds;
-    // Каждый враг может получить урон тарана один раз за рывок
-    this.dashHitEnemies.clear();
+    return this.angleToMouseRadians;
   }
 
   // Обновление стрельбы
@@ -200,7 +242,7 @@ class Ship {
     this.timeUntilNextShotSeconds -= elapsedSeconds;
 
     if (input.shootHeld && this.timeUntilNextShotSeconds <= 0) {
-      this.timeUntilNextShotSeconds = this.fireCooldownSeconds;
+      this.timeUntilNextShotSeconds = this.totalFireCooldownSeconds;
       const muzzleOffsetPixels = 14; // Дальность спавна снаряда перед кораблём
       bullets.push(new Bullet(
         this.positionX
@@ -208,7 +250,9 @@ class Ship {
         this.positionY
           + Math.sin(this.angleToMouseRadians) * muzzleOffsetPixels,
         this.angleToMouseRadians,
-        { damage: bulletBase.regular.damage + this.regularDamageBonus,
+        { damage: this.totalRegularDamage,
+          speed: this.totalRegularSpeed,
+          lifetimeSeconds: this.totalRegularLifetimeSeconds,
           bouncesRemaining: this.ricochetBounces },
       ));
     }
@@ -221,9 +265,9 @@ class Ship {
         this.angleToMouseRadians,
         {
           type: 'special',
-          damage: bulletBase.special.damage + this.specialDamageBonus,
-          lifetimeSeconds: bulletBase.special.lifetimeSeconds
-            + this.specialLifetimeBonusSeconds,
+          speed: this.totalSpecialSpeed,
+          damage: this.totalSpecialDamage,
+          lifetimeSeconds: this.totalSpecialLifetime,
         },
       ));
     }
@@ -233,15 +277,22 @@ class Ship {
     ctx.save();
     ctx.translate(this.positionX, this.positionY);
     ctx.rotate(this.angleToMouseRadians);
-    // Свечение игрока красным: дифференциация от белых врагов
-    ctx.shadowColor = colors.accent;
-    ctx.shadowBlur = 10;
+    const specialReady = this.charge >= 1;
+    const dashReady = this.dash.charges >= 1;
+    const pulse = specialReady
+      ? 3 + Math.sin(performance.now() / 160) * 3
+      : 0;
+    ctx.shadowColor = colors.foreground;
+    ctx.shadowBlur = 6
+      + (dashReady ? 2 : 0)
+      + (this.charge / this.totalMaxCharge) * 5
+      + pulse;
 
     if (assets.ship.complete && assets.ship.naturalWidth > 0) {
       ctx.rotate(Math.PI / 2);
       ctx.drawImage(assets.ship, -11.5, -14, 23, 28);
     } else {
-      ctx.fillStyle = colors.accent;
+      ctx.fillStyle = colors.foreground;
       ctx.beginPath();
       ctx.moveTo(13, 0); ctx.lineTo(-9, -8); ctx.lineTo(-4, 0); ctx.lineTo(-9, 8);
       ctx.closePath();

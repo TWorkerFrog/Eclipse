@@ -28,17 +28,27 @@ class Enemy {
     this.areaCastSeconds = config.areaCastSeconds ?? 0; // Длительность предупреждения о выстреле
     this.areaRadiusPixels = config.areaRadiusPixels ?? 0;
     this.areaCastStarted = false; // Фиксация места выстрела
-    this.strikeFlashSeconds = 0; 
+    this.strikeFlashSeconds = 0;
     this.strikeFlashDurationSeconds = 0.3; // Время вспышки после выстрела
     this.areaTargetX = 0;
     this.areaTargetY = 0;
+    this.areaAngleOffsetRadians = Math.random() * Math.PI * 2; // Разброс поиска свободной метки
 
     this.angleRadians = 0;
     this.strafeDirection = Math.random() < 0.5 ? 1 : -1; // Направление уклонения
     this.strafeTimerSeconds = 1 + Math.random();
     this.hitFlashSeconds = 0; // Подстветка, сигнализирующая о попадании
 
-    // Отброс от тарана: не ограничен maxSpeed и живёт по своему таймеру
+    // Зигзаг камикадзе: чередование уклона влево/вправо от курса
+    this.zigzagPhaseSeconds = 0;
+    this.zigzagDirection = Math.random() < 0.5 ? 1 : -1;
+    // Атака камикадзе: approach - зигзаг на подходе, commit - прямой рывок
+    this.kamiState = 'approach';
+    this.commitDistancePixels = config.commitDistancePixels ?? 200;
+    this.kamiCommitDirectionRadians = 0;
+    this.kamiCommitSeconds = 0;
+
+    // Отброс: не ограничен maxSpeed и живёт по своему таймеру
     this.knockbackVelocityX = 0;
     this.knockbackVelocityY = 0;
     this.knockbackRemainingSeconds = 0;
@@ -57,8 +67,20 @@ class Enemy {
     return this.hp <= 0;
   }
 
+  // Откид при таране
+  pushFrom(originX, originY, distancePixels, seconds) {
+    const angleRadians = Math.atan2(
+      this.positionY - originY,
+      this.positionX - originX,
+    );
+    const speed = distancePixels / seconds;
+    this.knockbackVelocityX = Math.cos(angleRadians) * speed;
+    this.knockbackVelocityY = Math.sin(angleRadians) * speed;
+    this.knockbackRemainingSeconds = seconds;
+  }
+
   // Обновление одного врага за кадр
-  update(elapsedSeconds, ship, enemyBullets) {
+  update(elapsedSeconds, ship, enemyBullets, playerBullets, enemies) {
     this.introSeconds = Math.max(0, this.introSeconds - elapsedSeconds);
     this.hitFlashSeconds = Math.max(0, this.hitFlashSeconds - elapsedSeconds);
     this.contactCooldownSeconds = Math.max(
@@ -72,17 +94,17 @@ class Enemy {
 
     if (this.isSpawning) return;
 
-    this.updateMovement(elapsedSeconds, ship);
+    this.updateMovement(elapsedSeconds, ship, playerBullets);
 
     if (this.type === 'basic') {
       this.updateShooting(elapsedSeconds, enemyBullets);
     } else if (this.type === 'tank') {
-      this.updateAreaAttack(elapsedSeconds, ship);
+      this.updateAreaAttack(elapsedSeconds, ship, enemies);
     }
   }
 
   // Движение врага
-  updateMovement(elapsedSeconds, ship) {
+  updateMovement(elapsedSeconds, ship, playerBullets) {
     const dx = ship.positionX - this.positionX;
     const dy = ship.positionY - this.positionY;
     const distance = Math.hypot(dx, dy) || 1;
@@ -90,9 +112,90 @@ class Enemy {
     let desiredDirectionX;
     let desiredDirectionY;
 
+    // Атака камикадзе в два состояния. approach: зигзаг на подходе,
+    // чем ближе цель, тем сильнее прицеливается. commit: сблизился -
+    // фиксирует направление и бьёт прямым рывком наперёд, как торпеда.
+    // Рывок прямой и короткий: его можно дэшнуть, но стоять нельзя
+    let lunge = 1;
     if (this.type === 'kamikaze') {
-      desiredDirectionX = dx / distance;
-      desiredDirectionY = dy / distance;
+      if (this.kamiState === 'commit') {
+        lunge = 1.4;
+        this.kamiCommitSeconds -= elapsedSeconds;
+        desiredDirectionX = Math.cos(this.kamiCommitDirectionRadians);
+        desiredDirectionY = Math.sin(this.kamiCommitDirectionRadians);
+        if (this.kamiCommitSeconds <= 0) {
+          this.kamiState = 'approach';
+          this.zigzagPhaseSeconds = 0;
+          this.zigzagDirection *= -1;
+        }
+      } else if (distance < this.commitDistancePixels) {
+        this.kamiState = 'commit';
+        lunge = 1.4;
+        // Целится с опережением: в точку, куда корабль придёт,
+        // пока камикадзе летит - иначе рывок всегда бил в прошлое место
+        const commitSpeed = this.maxSpeed * lunge;
+        const timeToReach = distance / commitSpeed;
+        // Длительность рывка покрывает всю дистанцию коммита:
+        // фиксированные 0.5 с не хватало с дальнего порога
+        this.kamiCommitSeconds = Math.max(0.5, timeToReach * 1.15);
+        const leadX = ship.positionX + ship.velocityX * timeToReach * 0.8;
+        const leadY = ship.positionY + ship.velocityY * timeToReach * 0.8;
+        this.kamiCommitDirectionRadians = Math.atan2(leadY - this.positionY, leadX - this.positionX);
+        desiredDirectionX = Math.cos(this.kamiCommitDirectionRadians);
+        desiredDirectionY = Math.sin(this.kamiCommitDirectionRadians);
+        // Мгновенный разворот скорости в направление рывка: зигзаг оставлял
+        // скорость под углом, и рывок улетал по касательной мимо цели
+        const speedNow = Math.hypot(this.velocityX, this.velocityY) || this.maxSpeed;
+        this.velocityX = Math.cos(this.kamiCommitDirectionRadians) * speedNow;
+        this.velocityY = Math.sin(this.kamiCommitDirectionRadians) * speedNow;
+      } else {
+        // Зигзаг на подходе: пилит влево-вправо от курса,
+        // чем ближе цель, тем сильнее прицеливается
+        this.zigzagPhaseSeconds -= elapsedSeconds;
+        if (this.zigzagPhaseSeconds <= 0) {
+          this.zigzagPhaseSeconds = 0.35 + Math.random() * 0.3;
+          this.zigzagDirection *= -1;
+        }
+        const weaveAmount = 0.7 * Math.min(1, distance / 220);
+        const weaveAngle = Math.atan2(dy, dx) + this.zigzagDirection * weaveAmount;
+        desiredDirectionX = Math.cos(weaveAngle);
+        desiredDirectionY = Math.sin(weaveAngle);
+        if (distance < 220) lunge = 1.15;
+
+        // Уворот от пуль игрока: боком от траектории ближайшей угрозы
+        let dodgeX = 0;
+        let dodgeY = 0;
+        for (const bullet of playerBullets) {
+          const rx = this.positionX - bullet.positionX;
+          const ry = this.positionY - bullet.positionY;
+          const threatDistance = Math.hypot(rx, ry);
+          if (threatDistance > 200 || threatDistance < 1) continue;
+          const bulletSpeed = Math.hypot(bullet.velocityX, bullet.velocityY);
+          if (bulletSpeed < 1) continue;
+          const bulletDirX = bullet.velocityX / bulletSpeed;
+          const bulletDirY = bullet.velocityY / bulletSpeed;
+          // Пуля летит в другую сторону - не угроза
+          if (bulletDirX * (rx / threatDistance)
+            + bulletDirY * (ry / threatDistance) < 0.5) continue;
+          // Сторона, с которой пройдёт пуля: уклон прочь от её линии
+          const cross = bulletDirX * ry - bulletDirY * rx;
+          const perpX = cross > 0 ? -bulletDirY : bulletDirY;
+          const perpY = cross > 0 ? bulletDirX : -bulletDirX;
+          const strength = 0.9 * (1 - threatDistance / 200);
+          dodgeX += perpX * strength;
+          dodgeY += perpY * strength;
+        }
+        const dodgeLength = Math.hypot(dodgeX, dodgeY);
+        if (dodgeLength > 0) {
+          desiredDirectionX = desiredDirectionX * 0.6
+            + (dodgeX / dodgeLength) * 0.8;
+          desiredDirectionY = desiredDirectionY * 0.6
+            + (dodgeY / dodgeLength) * 0.8;
+          const desiredLength = Math.hypot(desiredDirectionX, desiredDirectionY) || 1;
+          desiredDirectionX /= desiredLength;
+          desiredDirectionY /= desiredLength;
+        }
+      }
     } else {
       const radialFactor = Math.max(
         -1,
@@ -114,13 +217,14 @@ class Enemy {
       desiredDirectionY /= desiredLength;
     }
 
-    this.velocityX += desiredDirectionX * this.acceleration * elapsedSeconds;
-    this.velocityY += desiredDirectionY * this.acceleration * elapsedSeconds;
+    this.velocityX += desiredDirectionX * this.acceleration * lunge * elapsedSeconds;
+    this.velocityY += desiredDirectionY * this.acceleration * lunge * elapsedSeconds;
 
     const speed = Math.hypot(this.velocityX, this.velocityY);
-    if (speed > this.maxSpeed) {
-      this.velocityX = this.velocityX / speed * this.maxSpeed;
-      this.velocityY = this.velocityY / speed * this.maxSpeed;
+    const speedLimit = this.maxSpeed * lunge;
+    if (speed > speedLimit) {
+      this.velocityX = this.velocityX / speed * speedLimit;
+      this.velocityY = this.velocityY / speed * speedLimit;
     }
 
     this.positionX += this.velocityX * elapsedSeconds;
@@ -165,7 +269,52 @@ class Enemy {
     ));
   }
 
-  updateAreaAttack(elapsedSeconds, ship) {
+  // Место удара: метки других танков занимают пространство. Круги могут
+  // пересекаться, центры - нет: меньше свободных карманов для игрока
+  pickAreaTarget(ship, enemies) {
+    const minCenterDistance = this.areaRadiusPixels;
+    const isOccupied = (x, y) => {
+      for (const enemy of enemies) {
+        if (enemy === this || enemy.type !== 'tank') continue;
+        const labelPending = enemy.areaCastStarted || enemy.strikeFlashSeconds > 0;
+        if (!labelPending) continue;
+        const distance = Math.hypot(enemy.areaTargetX - x, enemy.areaTargetY - y);
+        if (distance < minCenterDistance) return true;
+      }
+      return false;
+    };
+
+    // Позиция корабля свободна - бьём прямо в неё
+    if (!isOccupied(ship.positionX, ship.positionY)) {
+      return { x: ship.positionX, y: ship.positionY };
+    }
+
+    // Поиск свободной точки кольцами вокруг корабля
+    for (let ring = 1; ring <= 3; ring += 1) {
+      const ringRadius = this.areaRadiusPixels * ring;
+      for (let step = 0; step < 12; step += 1) {
+        const angle = this.areaAngleOffsetRadians + ring
+          + (step / 12) * Math.PI * 2;
+        const x = Math.max(
+          this.collisionRadiusPixels,
+          Math.min(worldWidth - this.collisionRadiusPixels,
+            ship.positionX + Math.cos(angle) * ringRadius),
+        );
+        const y = Math.max(
+          this.collisionRadiusPixels,
+          Math.min(worldHeight - this.collisionRadiusPixels,
+            ship.positionY + Math.sin(angle) * ringRadius),
+        );
+        if (isOccupied(x, y)) continue;
+        return { x, y };
+      }
+    }
+
+    // Все места заняты - бьём в корабль: перекрытие лучше бесконечного ожидания
+    return { x: ship.positionX, y: ship.positionY };
+  }
+
+  updateAreaAttack(elapsedSeconds, ship, enemies) {
     if (this.strikeFlashSeconds > 0) {
       this.strikeFlashSeconds -= elapsedSeconds;
       return;
@@ -177,8 +326,9 @@ class Enemy {
     if (this.timeUntilShotSeconds > 0 && this.timeUntilShotSeconds <= this.areaCastSeconds) {
       if (!this.areaCastStarted) {
         this.areaCastStarted = true;
-        this.areaTargetX = ship.positionX;
-        this.areaTargetY = ship.positionY;
+        const target = this.pickAreaTarget(ship, enemies ?? []);
+        this.areaTargetX = target.x;
+        this.areaTargetY = target.y;
       }
     } else {
       this.areaCastStarted = false;
@@ -229,21 +379,23 @@ class Enemy {
     ctx.save();
     ctx.translate(this.positionX, this.positionY);
     ctx.rotate(this.angleRadians);
-    ctx.shadowColor = colors.foreground;
+    // Спавн: белый приглушённый контур, в бою тело врага становится красным
+    const bodyColor = this.isSpawning ? colors.foreground : colors.accent;
+    ctx.shadowColor = bodyColor;
     ctx.shadowBlur = 8;
 
     // Фаза спавна
     if (this.isSpawning) {
       ctx.globalAlpha = 0.35;
-      ctx.strokeStyle = colors.foreground;
+      ctx.strokeStyle = bodyColor;
       ctx.lineWidth = 2;
       this.traceShape(ctx);
       ctx.stroke();
     } else {
       ctx.fillStyle = this.hitFlashSeconds > 0
-        ? colors.foreground
+        ? colors.accent
         : colors.background;
-      ctx.strokeStyle = colors.foreground;
+      ctx.strokeStyle = bodyColor;
       ctx.lineWidth = 2;
       this.traceShape(ctx);
       ctx.fill();
@@ -258,7 +410,7 @@ class Enemy {
 
     ctx.save();
     ctx.translate(this.areaTargetX, this.areaTargetY);
-    ctx.strokeStyle = colors.foreground;
+    ctx.strokeStyle = colors.accent;
     ctx.lineWidth = 2;
     ctx.setLineDash([6, 6]);
 
@@ -268,7 +420,7 @@ class Enemy {
     ctx.stroke();
 
     ctx.globalAlpha *= 0.4;
-    ctx.fillStyle = colors.foreground;
+    ctx.fillStyle = colors.accent;
     ctx.fill();
     ctx.restore();
   }
@@ -280,17 +432,17 @@ class Enemy {
 
     ctx.save();
     ctx.translate(this.areaTargetX, this.areaTargetY);
-    ctx.shadowColor = colors.foreground;
+    ctx.shadowColor = colors.accent;
     ctx.shadowBlur = 20;
 
     ctx.globalAlpha = 0.5 * progress;
-    ctx.fillStyle = colors.foreground;
+    ctx.fillStyle = colors.accent;
     ctx.beginPath();
     ctx.arc(0, 0, this.areaRadiusPixels, 0, Math.PI * 2);
     ctx.fill();
 
     ctx.globalAlpha = Math.min(1, 0.9 * progress);
-    ctx.strokeStyle = colors.foreground;
+    ctx.strokeStyle = colors.accent;
     ctx.lineWidth = 3;
     ctx.beginPath();
     ctx.arc(
